@@ -3,7 +3,11 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 from docx import Document
+from docx.shared import Inches
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
@@ -115,29 +119,114 @@ with modelo_tab:
                                labels={"x": "Predicho", "y": "Error"}))
 
 with informe_tab:
-    titulo = st.text_input("Título", f"Regresión lineal para predecir {objetivo}")
+    r2, mae = met_m["R²"], met_m["MAE"]
+    variables = ", ".join(predictoras)
+    efecto = modelo.coef_ * limpio[predictoras].iloc[tr].std().values
+    orden = np.argsort(-np.abs(efecto))
+    principal = predictoras[orden[0]]
+    cambio = r2 - met_s["R²"]
+    comparacion = "mejora" if cambio > 0 else "no mejora"
+    ajuste = (f"explica el {r2:.0%} de la variación de {objetivo} en los datos de prueba"
+              if r2 > 0 else "predice peor que usar el promedio")
+    error = real - pred
+    dentro = (np.abs(error) <= mae).mean()
+    split = "al azar" if grupo == "Ninguna" else f"por grupos de {grupo}, sin repetir grupos entre entrenamiento y prueba"
+
+    titulo = st.text_input("Título",
+        f"Predicción de {objetivo} con regresión lineal simple y múltiple: análisis de {archivo.name}")
     autor = st.text_input("Autor", "Emiliano Andrés Abadi")
-    mejora = "mejora" if met_m["R²"] > met_s["R²"] else "no mejora"
-    resumen = st.text_area("Resumen",
-        f"Se aplicó regresión lineal para predecir {objetivo} a partir de {archivo.name}. "
-        f"El modelo múltiple obtuvo un R² de {met_m['R²']:.3f} y un MAE de {met_m['MAE']:.2f}.")
-    split = "al azar" if grupo == "Ninguna" else f"por grupos de {grupo}"
-    desarrollo = st.text_area("Desarrollo de la aplicación",
-        f"Se desarrolló una aplicación en Python con Streamlit y scikit-learn. El archivo tiene "
-        f"{len(df)} filas y {df.shape[1]} columnas. Se descartaron las filas incompletas en las "
-        f"variables elegidas y se usaron {len(limpio)}. La separación fue {split}, con "
-        f"{prueba:.0%} para prueba. Variables predictoras: {', '.join(predictoras)}.")
-    conclusiones = st.text_area("Conclusiones",
-        f"El modelo múltiple {mejora} el R² del simple ({met_s['R²']:.3f} a {met_m['R²']:.3f}). "
-        "Los coeficientes muestran asociaciones y no prueban causalidad.", height=150)
+
+    def texto(seccion, valor):
+        return st.text_area(seccion, valor, height=220)
+
+    resumen = texto("Resumen",
+        f"Este trabajo estudia en qué medida {variables} permiten estimar {objetivo}. "
+        f"Se usó el archivo {archivo.name} y se compararon una regresión lineal simple (con {simple}) "
+        f"y una múltiple, evaluadas con datos no usados en el entrenamiento. El modelo múltiple {ajuste}, "
+        f"con un error absoluto medio (MAE) de {mae:.2f}, y {comparacion} al modelo simple "
+        f"(R² {met_s['R²']:.3f} contra {r2:.3f}).")
+    desarrollo = texto("Desarrollo de la aplicación",
+        "La aplicación se programó en Python con Streamlit (interfaz), pandas (datos), "
+        "scikit-learn (modelos), Plotly y Matplotlib (gráficos) y python-docx (informe).\n\n"
+        "Funciona en estos pasos:\n"
+        "1. El usuario sube un archivo CSV.\n"
+        "2. La app muestra filas, columnas, datos faltantes y estadísticas.\n"
+        "3. Grafica las correlaciones y la relación de cada variable con la que se quiere predecir.\n"
+        "4. El usuario elige las variables y la forma de separar los datos.\n"
+        "5. Entrena los dos modelos y calcula MSE, MAE y R².\n"
+        "6. Genera este informe en Word.\n\n"
+        f"El archivo tiene {len(df)} filas y {df.shape[1]} columnas. Se descartaron las filas con datos "
+        f"faltantes en las columnas elegidas y quedaron {len(limpio)}: {len(tr)} para entrenar y "
+        f"{len(te)} para probar. La separación fue {split}.")
+
+    def figura(fig):
+        b = io.BytesIO()
+        fig.savefig(b, format="png", dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        return b.getvalue()
+
+    nombres = [objetivo] + predictoras
+    matriz = limpio[nombres].corr()
+    fig, ax = plt.subplots(figsize=(7, 5.5))
+    im = ax.imshow(matriz, cmap="RdBu_r", vmin=-1, vmax=1)
+    ax.set_xticks(range(len(nombres)), nombres, rotation=45, ha="right")
+    ax.set_yticks(range(len(nombres)), nombres)
+    for i in range(len(nombres)):
+        for j in range(len(nombres)):
+            ax.text(j, i, f"{matriz.iloc[i, j]:.2f}", ha="center", va="center", fontsize=7)
+    fig.colorbar(im)
+    g_corr = figura(fig)
+    fig, ax = plt.subplots(figsize=(6, 4.5))
+    ax.scatter(real, pred, s=10, alpha=0.5)
+    ax.axline((real.mean(), real.mean()), slope=1, color="red")
+    ax.set(xlabel="Valor real", ylabel="Valor predicho")
+    g_pred = figura(fig)
+    fig, ax = plt.subplots(figsize=(6, 4.5))
+    ax.scatter(pred, error, s=10, alpha=0.5)
+    ax.axhline(0, color="red")
+    ax.set(xlabel="Valor predicho", ylabel="Residuo (real - predicho)")
+    g_res = figura(fig)
+
+    fuerte = matriz[objetivo].drop(objetivo).abs().idxmax()
+    signo = "sube" if modelo.coef_[orden[0]] > 0 else "baja"
+    graficos = [
+        ("Correlaciones", g_corr,
+         f"La variable con relación lineal más fuerte con {objetivo} es {fuerte} "
+         f"(r = {matriz.loc[fuerte, objetivo]:.2f}). Valores cercanos a 1 o -1 indican relación fuerte."),
+        ("Valores reales y predichos", g_pred,
+         f"Cuanto más cerca de la línea roja, mejor la predicción. El {dentro:.0%} de los casos de "
+         f"prueba tiene un error menor o igual al MAE ({mae:.2f})."),
+        ("Residuos", g_res,
+         f"El error promedio es {error.mean():.2f} y el mayor error absoluto es {np.abs(error).max():.2f}. "
+         "Si los puntos muestran una curva o se abren en abanico, el modelo lineal no captura bien la relación."),
+    ]
+    lectura = (
+        f"El modelo múltiple {ajuste}. Su MSE es {met_m['MSE']:.2f} (penaliza más los errores grandes) "
+        f"y su MAE es {mae:.2f}, en las unidades de {objetivo}. Comparado con la escala de cada variable, "
+        f"la de mayor peso es {principal}: con las demás constantes, al aumentarla la predicción {signo}.")
+    for nombre, png, explicacion in graficos:
+        st.subheader(nombre)
+        st.image(png)
+        st.write(explicacion)
+    resultados = texto("Interpretación de los resultados", lectura)
+    conclusiones = texto("Conclusiones",
+        f"La regresión múltiple {comparacion} a la simple (diferencia de R²: {cambio:+.3f}). "
+        f"La variable con mayor peso en el modelo fue {principal}.\n\n"
+        "Limitaciones: los coeficientes muestran asociaciones y no prueban causalidad; el modelo supone "
+        "relaciones lineales; las variables predictoras pueden estar relacionadas entre sí, lo que afecta "
+        "los coeficientes; se descartaron filas incompletas; y se evaluó una sola separación de los datos.\n\n"
+        "Mejoras posibles: revisar valores atípicos, completar datos faltantes, usar validación cruzada y "
+        "comparar con un árbol de decisión.")
 
     doc = Document()
     doc.add_heading(titulo, 0)
     doc.add_paragraph(autor)
-    for sec, texto in [("Resumen", resumen), ("Desarrollo de la aplicación", desarrollo)]:
-        doc.add_heading(sec, 1)
-        doc.add_paragraph(texto)
+    doc.add_heading("Resumen", 1)
+    doc.add_paragraph(resumen)
+    doc.add_heading("Desarrollo de la aplicación", 1)
+    doc.add_paragraph(desarrollo)
     doc.add_heading("Resultados", 1)
+    doc.add_paragraph(resultados)
     for df_t in (tabla.rename_axis("Modelo").reset_index(), coef):
         t = doc.add_table(rows=1, cols=df_t.shape[1], style="Light List Accent 1")
         for i, c in enumerate(df_t.columns):
@@ -146,6 +235,10 @@ with informe_tab:
             for celda, v in zip(t.add_row().cells, fila):
                 celda.text = str(v)
         doc.add_paragraph()
+    for nombre, png, explicacion in graficos:
+        doc.add_heading(nombre, 2)
+        doc.add_picture(io.BytesIO(png), width=Inches(5.8))
+        doc.add_paragraph(explicacion)
     doc.add_heading("Conclusiones", 1)
     doc.add_paragraph(conclusiones)
     buf = io.BytesIO()
